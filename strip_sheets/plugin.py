@@ -1,6 +1,8 @@
 import os
 
 from qgis.core import Qgis, QgsApplication, QgsVectorLayer
+from qgis.PyQt import sip
+from qgis.PyQt.QtCore import Qt
 from qgis.PyQt.QtGui import QIcon
 
 from . import altan_toolbar
@@ -56,8 +58,8 @@ class StripSheetsPlugin:
         except (TypeError, RuntimeError):   # не подключали (initGui не вызывался)
             pass
         if self.dialog is not None:
-            self.dialog.close()
-            self.dialog.deleteLater()
+            self.iface.removeDockWidget(self.dialog)
+            sip.delete(self.dialog)
             self.dialog = None
         if self.action:
             altan_toolbar.remove_from_menu(self.iface, self.action)
@@ -72,10 +74,10 @@ class StripSheetsPlugin:
         if self.dialog is None:
             from .dialog import SheetsDialog
 
-            self.dialog = SheetsDialog(self.iface, self.iface.mainWindow())
+            self.dialog = SheetsDialog(self.iface)
+            self.iface.addDockWidget(Qt.DockWidgetArea.RightDockWidgetArea, self.dialog)
         layer = self.iface.activeLayer()   # активный линейный слой — сразу в окно
         if isinstance(layer, QgsVectorLayer) and layer.geometryType() == Qgis.GeometryType.Line:
             self.dialog.line.setLayer(layer)
         self.dialog.show()
         self.dialog.raise_()
-        self.dialog.activateWindow()

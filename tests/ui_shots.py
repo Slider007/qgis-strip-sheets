@@ -30,9 +30,13 @@ def windows():
 
     iface = Iface()
 
+    def docked(dlg):   # панель в QGIS — справа от карты, обычной ширины; без размера снимок был бы 230×160
+        dlg.resize(400, 720)
+        return dlg
+
     def empty():
         QgsProject.instance().clear()
-        return SheetsDialog(iface)
+        return docked(SheetsDialog(iface))
 
     def with_album():
         project = QgsProject.instance()
@@ -57,7 +61,7 @@ def windows():
         dlg = SheetsDialog(iface)
         dlg.line.setLayer(trace)
         dlg.load_albums()
-        return dlg
+        return docked(dlg)
 
     def rebuild_question():
         dlg = SheetsDialog(iface)

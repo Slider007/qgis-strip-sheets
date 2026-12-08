@@ -46,8 +46,8 @@ from qgis.core import (  # noqa: E402
 )
 from qgis.gui import QgsMapCanvas  # noqa: E402
 from qgis.PyQt import sip  # noqa: E402
-from qgis.PyQt.QtCore import QEvent, QObject, pyqtSignal  # noqa: E402
-from qgis.PyQt.QtWidgets import QMainWindow, QMenu, QToolBar  # noqa: E402
+from qgis.PyQt.QtCore import QObject, Qt, pyqtSignal  # noqa: E402
+from qgis.PyQt.QtWidgets import QDockWidget, QMainWindow, QMenu, QToolBar  # noqa: E402
 
 app = QgsApplication([], True, PROFILE)
 if os.environ.get("QGIS_PREFIX_PATH"):
@@ -417,6 +417,8 @@ class Iface(QObject):
     def messageBar(self): return self.bar
     def activeLayer(self): return self.layer
     def openLayoutDesigner(self, lay): self.opened.append(lay)
+    def addDockWidget(self, area, dock): self.window.addDockWidget(area, dock)
+    def removeDockWidget(self, dock): self.window.removeDockWidget(dock)
     def addToolBar(self, name):
         bar = QToolBar(name)
         self.window.addToolBar(bar)
@@ -452,15 +454,26 @@ class ButtonTest(unittest.TestCase):
         iface.layer = trace
         plugin.run()
         dlg = plugin.dialog
+        # панель справа от карты, а не окно поверх неё
+        self.assertIsInstance(dlg, QDockWidget)
+        self.assertEqual(iface.window.dockWidgetArea(dlg), Qt.DockWidgetArea.RightDockWidgetArea)
+        plugin.run()   # повторный вызов не плодит вторую панель
+        self.assertIs(plugin.dialog, dlg)
+        self.assertEqual(len(iface.window.findChildren(QDockWidget)), 1)
         self.assertIs(dlg.line.currentLayer(), trace)
         self.assertFalse(dlg.pdf_btn.isEnabled())
         dlg.split()   # ничего не выделено — подсказка, листов нет
         self.assertIn("ничего не выделено", iface.bar.messages[-1][0])
+        self.assertIn("ничего не выделено", dlg.status.text())   # и в строке статуса панели
         trace.selectAll()
         dlg.stamp["code"].setText("77-ИЭИ")
         dlg.confirm_rebuild = lambda name: True
         dlg.split()
         self.assertIn("Готово:", iface.bar.messages[-1][0])
+        # находка 3 (08.12): в панели — короткий итог, полный текст — в полосе сообщений и в подсказке строки
+        self.assertEqual(dlg.status.text(), "Готово: {}, альбом «Листы — Трасса».".format(
+            dialog_module._sheets(project.mapLayersByName("Листы — Трасса")[0].featureCount())))
+        self.assertEqual(dlg.status.toolTip(), iface.bar.messages[-1][0])
         # тема без названия — «Тема оформления 1» с датой, карты альбома идут по ней
         theme = "Тема оформления 1 от " + datetime.date.today().strftime("%d.%m.%Y")
         self.assertIn(theme, iface.bar.messages[-1][0])
@@ -530,6 +543,8 @@ class ButtonTest(unittest.TestCase):
         dlg.save_pdf()
         self.assertTrue(os.path.exists(pdf), iface.bar.messages[-1])
         self.assertIn("МБ", iface.bar.messages[-1][0])
+        self.assertTrue(dlg.status.text().startswith("PDF сохранён"))
+        self.assertTrue(dlg.status.text().endswith("окно.pdf"))
 
         # после повторного открытия проекта альбом и листы на месте
         project.write()
@@ -544,10 +559,29 @@ class ButtonTest(unittest.TestCase):
         self.assertEqual(dlg.album.currentText(), "Листы — Трасса")
         dlg.hide()
 
+        # «Закрыть» прячет панель, кнопка модуля показывает её снова
+        dlg.show()
+        dlg.close_btn.click()
+        self.assertTrue(dlg.isHidden())   # главное окно в тесте не показано: isVisible() всегда False
+        iface.layer = None   # трасса удалена вместе с прежним проектом
+        plugin.run()
+        self.assertFalse(dlg.isHidden())
+        # другой проект при открытой панели: штамп и альбомы — его, а не прежнего объекта
+        project.clear()
+        self.assertEqual(dlg.stamp["code"].text(), "")
+        self.assertFalse(dlg.pdf_btn.isEnabled())
+        self.assertFalse(project.isDirty())   # перечитанный штамп не помечает проект изменённым
+        self.assertTrue(project.read(os.path.join(OUT, "проект.qgz")))
+        self.assertEqual(dlg.stamp["code"].text(), "78-ИЭИ")
+        self.assertEqual(dlg.album.currentText(), "Листы — Трасса")
+        self.assertFalse(project.isDirty())
+        dlg.hide()
+
         plugin.unload()
         self.assertEqual(iface.menu, [])
-        # окно модуля удаляется отложенно: удалить сейчас, пока жива его родительская заглушка главного окна
-        QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+        # панель удаляется сразу (sip.delete), а не отложенно: заглушка главного окна её уже не держит
+        self.assertTrue(sip.isdeleted(dlg))
+        self.assertEqual(iface.window.findChildren(QDockWidget), [])
 
 
 if __name__ == "__main__":

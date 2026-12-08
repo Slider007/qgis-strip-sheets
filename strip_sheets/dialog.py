@@ -2,23 +2,25 @@ import os
 
 from qgis.core import Qgis, QgsProcessingFeatureSourceDefinition, QgsProject, QgsSettings
 from qgis.gui import QgsMapLayerComboBox
-from qgis.PyQt.QtCore import QUrl
+from qgis.PyQt.QtCore import QSize, Qt, QUrl
 from qgis.PyQt.QtGui import QDesktopServices
 from qgis.PyQt.QtWidgets import (
     QCheckBox,
     QComboBox,
-    QDialog,
-    QDialogButtonBox,
+    QDockWidget,
     QFileDialog,
     QFormLayout,
+    QGridLayout,
     QGroupBox,
     QHBoxLayout,
     QLabel,
     QLineEdit,
     QMessageBox,
     QPushButton,
+    QScrollArea,
     QSpinBox,
     QVBoxLayout,
+    QWidget,
 )
 
 from . import core, layout
@@ -31,14 +33,38 @@ STAMP_FIELDS = [("code", "Обозначение"), ("object", "Объект"), 
 SCOPE = "strip_sheets"
 
 
-class SheetsDialog(QDialog):
+class WrapLabel(QLabel):
+    """Подпись с переносом: при сжатии панели высота пересчитывается, соседи не наезжают."""
+
+    def __init__(self, text=""):
+        super().__init__(text)
+        self.setWordWrap(True)
+        policy = self.sizePolicy()
+        policy.setHeightForWidth(True)
+        self.setSizePolicy(policy)
+
+    def minimumSizeHint(self):
+        hint = super().minimumSizeHint()
+        return QSize(hint.width(), self.heightForWidth(self.width()) if self.width() > 0 else hint.height())
+
+
+def _narrow(combo):
+    """Список сжимается вместе с панелью: длинное имя слоя или макета не растягивает её."""
+    combo.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+    combo.setMinimumContentsLength(10)
+    return combo
+
+
+class SheetsDialog(QDockWidget):
+    """Панель справа от карты: заполняется, пока работаешь с картой."""
+
     def __init__(self, iface, parent=None):
-        super().__init__(parent)
+        super().__init__(TITLE, parent or iface.mainWindow())
         self.iface = iface
-        self.setWindowTitle(TITLE)
+        self.setObjectName("StripSheetsDock")
         settings = QgsSettings()
 
-        self.line = QgsMapLayerComboBox()
+        self.line = _narrow(QgsMapLayerComboBox())
         self.line.setFilters(Qgis.LayerFilters(Qgis.LayerFilter.LineLayer))
         self.selected = QCheckBox("Только выделенные объекты")
         self.selected.setChecked(True)
@@ -54,7 +80,8 @@ class SheetsDialog(QDialog):
         self.scale.setEditable(True)
         self.scale.addItems(SCALES)
         self.scale.setCurrentText(settings.value(SCOPE + "/scale", "2000"))
-        self.rotate = QCheckBox("Поворачивать листы по трассе (иначе север строго вверх)")
+        self.rotate = QCheckBox("Поворачивать листы по трассе")
+        self.rotate.setToolTip("Без флажка север на всех листах строго вверх")
         self.rotate.setChecked(settings.value(SCOPE + "/rotate", True, bool))
         self.overlap = QSpinBox()
         self.overlap.setRange(0, 200)
@@ -79,9 +106,12 @@ class SheetsDialog(QDialog):
             fmt_row.addWidget(w)
         fmt_row.addStretch()
         form = QFormLayout()
+        form.setRowWrapPolicy(QFormLayout.RowWrapPolicy.WrapLongRows)   # в узкой панели поле уходит под подпись
         form.addRow("Трасса (линия):", self.line)
         form.addRow("", self.selected)
-        form.addRow("Формат листа:", fmt_row)
+        fmt_label = QLabel("Формат листа:")
+        fmt_label.setBuddy(self.fmt)
+        form.addRow(fmt_label, fmt_row)
         form.addRow("Масштаб 1:", self.scale)
         form.addRow("", self.rotate)
         form.addRow("Перекрытие листов:", self.overlap)
@@ -90,6 +120,7 @@ class SheetsDialog(QDialog):
 
         stamp = QGroupBox("Штамп (хранится в проекте)")
         stamp_form = QFormLayout(stamp)
+        stamp_form.setRowWrapPolicy(QFormLayout.RowWrapPolicy.WrapLongRows)
         self.stamp = {}
         for key, label in STAMP_FIELDS:
             edit = QLineEdit(QgsProject.instance().readEntry(SCOPE, key, "")[0])
@@ -100,12 +131,11 @@ class SheetsDialog(QDialog):
             self.stamp[key] = edit
 
         self.split_btn = QPushButton("Разбить на листы")
-        self.split_btn.setDefault(True)
         self.split_btn.clicked.connect(self.split)
 
         # готовые альбомы проекта: открыть, обновить штамп, вывести в PDF
         ready = QGroupBox("Готовый альбом")
-        self.album = QComboBox()
+        self.album = _narrow(QComboBox())
         self.open_btn = QPushButton("Открыть макет")
         self.stamp_btn = QPushButton("Обновить штамп")
         self.stamp_btn.setToolTip("Переписать графы штампа из полей выше; листы и ваши правки в макете не меняются")
@@ -115,38 +145,71 @@ class SheetsDialog(QDialog):
         self.pdf_btn.clicked.connect(self.save_pdf)
         ready_box = QVBoxLayout(ready)
         ready_box.addWidget(self.album)
-        ready_row = QHBoxLayout()
-        for b in (self.open_btn, self.stamp_btn, self.pdf_btn):
-            ready_row.addWidget(b)
-        ready_box.addLayout(ready_row)
+        ready_grid = QGridLayout()   # в две строки: три кнопки в ряд шире панели
+        ready_grid.addWidget(self.open_btn, 0, 0)
+        ready_grid.addWidget(self.stamp_btn, 0, 1)
+        ready_grid.addWidget(self.pdf_btn, 1, 0, 1, 2)
+        ready_box.addLayout(ready_grid)
 
-        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Close)
-        buttons.button(QDialogButtonBox.StandardButton.Close).setText("Закрыть")   # без перевода Qt — «Close»
-        buttons.rejected.connect(self.reject)
+        self.close_btn = QPushButton("Закрыть")
+        self.close_btn.clicked.connect(self.close)
         actions = QHBoxLayout()
-        actions.addWidget(self.split_btn)
         actions.addStretch()
-        actions.addWidget(buttons)
+        actions.addWidget(self.split_btn)
+        actions.addWidget(self.close_btn)
+        self.status = WrapLabel()   # последнее сообщение модуля — видно и после того, как полоса сообщений погасла
 
-        box = QVBoxLayout(self)
+        fields = QWidget()
+        box = QVBoxLayout(fields)
         box.addLayout(form)
         box.addWidget(stamp)
-        box.addLayout(actions)
         box.addWidget(ready)
+        box.addStretch()
+        scroll = QScrollArea()
+        scroll.setWidget(fields)
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QScrollArea.Shape.NoFrame)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        # панель не уже полей: иначе справа обрезается; прокрутка — только по высоте
+        scroll.setMinimumWidth(fields.minimumSizeHint().width() + scroll.verticalScrollBar().sizeHint().width())
+        body = QWidget()
+        outer = QVBoxLayout(body)
+        outer.addWidget(scroll, 1)
+        outer.addWidget(self.status)
+        outer.addLayout(actions)
+        self.setWidget(body)
         self.fmt.currentIndexChanged.connect(self.update_size)
         self.mult.valueChanged.connect(self.update_size)
         self.update_size()
         self.load_albums()
+        # панель остаётся открытой, когда открывают другой проект: штамп и альбомы — из нового проекта,
+        # иначе в его альбом уйдут графы прежнего объекта
+        project = QgsProject.instance()
+        project.readProject.connect(self.reload_project)
+        project.cleared.connect(self.reload_project)
+        project.layoutManager().layoutAdded.connect(self.reload_albums)
+        project.layoutManager().layoutRemoved.connect(self.reload_albums)
 
-    def showEvent(self, event):   # проект могли сменить, пока окно было закрыто
+    def showEvent(self, event):
+        self.reload_project()
+        super().showEvent(event)
+
+    def reload_project(self, *_):
         self.load_albums()
         for key, edit in self.stamp.items():
             value = QgsProject.instance().readEntry(SCOPE, key, "")[0]
-            if edit.text().strip() != value:   # иначе проект зря помечается изменённым
+            if edit.text().strip() != value:
+                edit.blockSignals(True)   # чтение — не правка: проект не помечается изменённым
                 edit.setText(value)
-        super().showEvent(event)
+                edit.blockSignals(False)
 
-    def message(self, text, level=Qgis.MessageLevel.Info, duration=8):
+    def reload_albums(self, *_):
+        self.load_albums()
+
+    def message(self, text, level=Qgis.MessageLevel.Info, duration=8, brief=None):
+        """В полосу сообщений QGIS — полный текст, в строку панели — краткий: длинный итог сжимал поля панели."""
+        self.status.setText(brief or text)
+        self.status.setToolTip(text if brief else "")
         self.iface.messageBar().pushMessage(TITLE, text, level, duration)
 
     def update_size(self):
@@ -234,7 +297,10 @@ class SheetsDialog(QDialog):
         self.message("Готово: {} формата {}. Макет «{}» — в «Проект → Макеты», карты по теме «{}». {} "
                      "Листы можно подвинуть на карте, дальше — «Сохранить PDF…».".format(
                          _sheets(count), self.size.text(), lay.name(), theme, where),
-                     Qgis.MessageLevel.Success if saved is not None else Qgis.MessageLevel.Warning, 15)
+                     Qgis.MessageLevel.Success if saved is not None else Qgis.MessageLevel.Warning, 15,
+                     brief="Готово: {}, альбом «{}».{}".format(
+                         _sheets(count), lay.name(),
+                         "" if saved is not None else " Листы пока во временном слое — наведите на эту строку, там подробности."))
 
     def rebuild_box(self, name):
         """Вопрос перед пересборкой готового альбома (отдельно от показа — чтобы снимать окно)."""
@@ -295,7 +361,8 @@ class SheetsDialog(QDialog):
             return
         size = os.path.getsize(path) / 1024 / 1024
         self.message("PDF сохранён ({:.1f} МБ): {}".format(size, path).replace(".", ",", 1),
-                     Qgis.MessageLevel.Success)
+                     Qgis.MessageLevel.Success,
+                     brief="PDF сохранён ({:.1f} МБ): {}".format(size, os.path.basename(path)).replace(".", ",", 1))
         QDesktopServices.openUrl(QUrl.fromLocalFile(path))
 
 
