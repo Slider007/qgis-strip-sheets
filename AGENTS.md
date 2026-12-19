@@ -57,7 +57,7 @@
 
 ## Проверка 2026-10-25
 
-«Правило проверки»: отчёт `~/Projects/QGIS/_reports/qgis-strip-sheets/ОТЧЁТ-2026-10-25.html`. Все 10 находок
+«Правило проверки»: отчёт `~/Projects/01_altan/qgis/_reports/qgis-strip-sheets/ОТЧЁТ-2026-10-25.html`. Все 10 находок
 исправлены, на каждую тест, падавший на прежнем коде (`FindingsTest`, `SmallFindingsTest`, `test_dialog_flow`).
 
 ## Решения пользователя (2026-10-24/25, 2026-11-24)
